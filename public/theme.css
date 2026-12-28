@@ -1,0 +1,73 @@
+/* ===== 노트 종이: 줄과 색상 =====
+ * 편집창과 미리보기에만 적용한다. 메뉴와 버튼은 styles.css 그대로다.
+ */
+#editor,
+.preview {
+  --paper: #f7f1e3;
+  --rule: rgba(84, 112, 150, .22);
+  --margin-line: rgba(176, 72, 60, .38);
+  background-color: var(--paper);
+}
+
+#editor {
+  line-height: 2em;
+  padding: 16px 22px 16px 60px;
+  color: #22324f; /* 만년필 잉크. 툴바의 색상 선택이 우선한다 */
+  background-image:
+    linear-gradient(to right, transparent 44px, var(--margin-line) 44px,
+                    var(--margin-line) 45px, transparent 45px),
+    linear-gradient(to bottom, transparent calc(2em - 1px), var(--rule) calc(2em - 1px));
+  background-size: 100% 100%, 100% 2em;
+  background-position: 0 0, 0 16px;
+  background-repeat: no-repeat, repeat;
+  /* local: 줄이 글과 함께 스크롤된다 */
+  background-attachment: scroll, local;
+}
+
+.preview {
+  color: #33291f;
+}
+
+/* ===== 메뉴 색상: 노트의 크림색 종이 + 남색 잉크 =====
+ * 모양과 배치는 styles.css 그대로이고 색상 값만 바꾼다.
+ */
+:root {
+  --bg:             #f7f1e3;
+  --bg-subtle:      #ede4cf;
+  --surface:        #fbf7ec;
+  --surface-sunken: #f3ecda;
+  --sidebar-bg:     #ede4cf;
+  --toolbar-bg:     #f3ecda;
+
+  --border:         #e0d5bb;
+  --border-strong:  #cfc0a0;
+  --divider:        #e8dec6;
+
+  --text:           #33291f;
+  --text-muted:     #6d604c;
+  --text-subtle:    #948670;
+  --text-on-accent: #fbf7ec;
+
+  --accent:            #34496b;
+  --accent-hover:      #2a3c59;
+  --accent-active:     #22324f;
+  --accent-soft:       #e9e4d6;
+  --accent-soft-hover: #dedbd1;
+  --accent-border:     #c3c1b6;
+
+  --hover:      rgba(92, 68, 34, .07);
+  --focus-ring: rgba(52, 73, 107, .28);
+}
+
+/* 혼자 녹색이던 AI 버튼도 같은 잉크색으로 */
+.ai-controls button {
+  background: var(--accent);
+}
+
+.ai-controls button:hover {
+  background: var(--accent-hover);
+}
+
+.drive-section-header h2 {
+  color: var(--text-muted);
+}
