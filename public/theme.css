@@ -71,3 +71,9 @@
 .drive-section-header h2 {
   color: var(--text-muted);
 }
+
+/* 본문 기본 글씨 크기 14px. 편집창은 툴바의 "크기" 선택이 우선한다 */
+#editor,
+.preview {
+  font-size: 14px;
+}
