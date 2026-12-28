@@ -1,4 +1,4 @@
-import "dotenv/config";
+import dotenv from "dotenv";
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -8,32 +8,47 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { normalizePath } from "./lib/paths.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const NOTES_DIR = path.join(__dirname, "notes");
+// 외부 도구가 다른 작업 폴더에서 실행해도 프로젝트의 .env를 읽는다.
+dotenv.config({ path: path.join(__dirname, ".env") });
+const STORAGE_DIR = process.env.STORAGE_DIR
+  ? path.resolve(__dirname, process.env.STORAGE_DIR)
+  : __dirname;
+const NOTES_ROOT = path.join(STORAGE_DIR, "notes");
 
-const sanitizeSegment = (segment) =>
-  segment
-    .normalize("NFC")
-    .replace(/[<>:"|?*\u0000-\u001F]/g, "")
-    .trim();
-
-const normalizeNotePath = (input) => {
-  if (!input) return null;
-  const raw = input
-    .toString()
-    .normalize("NFC")
-    .trim()
-    .replace(/\\/g, "/");
-  if (!raw || raw.includes("..")) return null;
-  const parts = raw.split("/").map(sanitizeSegment).filter(Boolean);
-  if (parts.length === 0) return null;
-  return parts.join("/");
+// 웹과 동일한 사용자 폴더(notes/u_<id>)를 사용한다.
+const findUserId = async () => {
+  if (process.env.MCP_USER_ID) {
+    if (!/^[\w-]+$/.test(process.env.MCP_USER_ID)) {
+      throw new Error("MCP_USER_ID 형식이 올바르지 않습니다.");
+    }
+    return process.env.MCP_USER_ID;
+  }
+  const entries = await fs.readdir(NOTES_ROOT, { withFileTypes: true }).catch(() => []);
+  const ids = entries
+    .filter((e) => e.isDirectory() && e.name.startsWith("u_"))
+    .map((e) => e.name.slice(2));
+  if (ids.length === 1) return ids[0];
+  throw new Error(
+    ids.length
+      ? "사용자가 여러 명입니다. .env에 MCP_USER_ID를 설정하세요."
+      : "사용자 폴더가 없습니다. 웹에서 한 번 로그인하거나 MCP_USER_ID를 설정하세요."
+  );
 };
 
+let NOTES_DIR;
+try {
+  NOTES_DIR = path.join(NOTES_ROOT, `u_${await findUserId()}`);
+} catch (error) {
+  console.error("[mcp]", error.message);
+  process.exit(1);
+}
+
 const resolveNotePath = (name) => {
-  const safe = normalizeNotePath(name);
+  const safe = normalizePath(name);
   if (!safe) return null;
   return {
     safe,

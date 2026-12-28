@@ -34,6 +34,7 @@ proj08-textedit/
 ├── server.js                # Express 메인. 모든 라우트 + 미들웨어 + 마이그레이션
 ├── mcp-server.js            # MCP 서버 (stdio)
 ├── package.json
+├── lib/                     # paths.js(경로 정규화), local-sync.js(Drive 변경 → 로컬 반영)
 ├── .env                     # 환경변수 (gitignored)
 ├── .env.example             # 환경변수 템플릿
 ├── .gitignore
@@ -109,6 +110,7 @@ proj08-textedit/
 | `GOOGLE_CLIENT_SECRET` | 인증 | OAuth 클라이언트 시크릿 |
 | `GOOGLE_REDIRECT_URI` | 인증 | `http://localhost:3001/auth/google/callback` |
 | `SESSION_SECRET` | 인증 | 32바이트 hex. 세션 쿠키 + refresh token 암호화 키 파생 |
+| `MCP_USER_ID` | 옵션 | MCP 서버가 사용할 `notes/u_<ID>`. 사용자 폴더가 하나뿐이면 생략 가능 |
 | `STORAGE_DIR` | 옵션 | 외부 영속 디스크 경로(예: Railway Volume `/app/storage`). 설정 시 `notes/`, `data/`를 이 경로 안에 저장. 미설정 시 프로젝트 루트 사용 |
 
 ## API 라우트 요약
@@ -262,7 +264,7 @@ npm run mcp
 
 **8. 노트 이름에 슬래시 = 폴더 경로**
 - `subdir/note` 형태. Drive에서는 `splitNotePath()`가 분리해서 폴더를 자동 생성
-- 로컬은 `path.join(userNotesDir, ...subdir, "note.md")`로 매핑. Windows에서도 forward slash로 들어옴 (server.js의 `normalizeNotePath`가 정규화)
+- 로컬은 `path.join(userNotesDir, ...subdir, "note.md")`로 매핑. Windows에서도 forward slash로 들어옴 (`lib/paths.js`의 `normalizePath`가 정규화)
 
 **9. 페이로드 한계**
 - `express.json({ limit: "8mb" })` 적용. 8MB 초과 마크다운은 거부

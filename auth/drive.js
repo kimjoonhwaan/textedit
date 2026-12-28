@@ -41,12 +41,15 @@ function splitNotePath(name) {
 export async function ensureAppFolder(userId) {
   if (folderCache.has(userId)) return folderCache.get(userId);
   const drive = await getDriveClient(userId);
-  const search = await drive.files.list({
-    q: `name='${escapeForQuery(APP_FOLDER_NAME)}' and mimeType='${FOLDER_MIME}' and trashed=false`,
-    fields: "files(id, name)",
-    spaces: "drive",
-  });
-  let folderId = search.data.files?.[0]?.id;
+  // 다른 사람이 공유한 같은 이름의 폴더를 쓰지 않도록 내 소유 폴더만 찾는다.
+  // 루트에 있는 것을 우선하고, 사용자가 옮긴 경우에는 위치와 무관하게 찾는다.
+  const baseQuery = `name='${escapeForQuery(APP_FOLDER_NAME)}' and mimeType='${FOLDER_MIME}' and trashed=false and 'me' in owners`;
+  let folderId;
+  for (const q of [`${baseQuery} and 'root' in parents`, baseQuery]) {
+    const search = await drive.files.list({ q, fields: "files(id, name)", spaces: "drive" });
+    folderId = search.data.files?.[0]?.id;
+    if (folderId) break;
+  }
   if (!folderId) {
     const created = await drive.files.create({
       requestBody: {
@@ -151,22 +154,56 @@ export async function deleteDriveFileByPath(userId, pathString) {
     ? await findFolderByPath(drive, rootId, folders)
     : rootId;
   if (!parentId) return { found: false };
-  const candidates = [`${baseName}.md`, `${baseName}.txt`, baseName];
-  for (const candidate of candidates) {
-    const escaped = candidate.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const file = await findNoteFile(drive, parentId, baseName);
+  if (!file) return { found: false };
+  await assertOwnedByApp(userId, drive, file);
+  await drive.files.delete({ fileId: file.id });
+  return { found: true, id: file.id };
+}
+
+// 폴더는 제외한다. 노트와 이름이 같은 폴더가 삭제/변경되면 안 된다.
+async function findNoteFile(drive, parentId, baseName) {
+  for (const candidate of [`${baseName}.md`, `${baseName}.txt`, baseName]) {
     const res = await drive.files.list({
-      q: `'${parentId}' in parents and name='${escaped}' and trashed=false`,
-      fields: "files(id, parents, mimeType)",
+      q: `'${parentId}' in parents and name='${escapeForQuery(candidate)}' and mimeType!='${FOLDER_MIME}' and trashed=false`,
+      fields: "files(id, name, parents, mimeType)",
       pageSize: 5,
     });
-    const file = res.data.files?.[0];
-    if (file) {
-      await assertOwnedByApp(userId, drive, file);
-      await drive.files.delete({ fileId: file.id });
-      return { found: true, id: file.id };
-    }
+    const file = res.data.files?.find((f) => READABLE_MIMES.has(f.mimeType));
+    if (file) return file;
   }
-  return { found: false };
+  return null;
+}
+
+export async function renameDriveFileByPath(userId, fromPath, toPath) {
+  const drive = await getDriveClient(userId);
+  const rootId = await ensureAppFolder(userId);
+  const from = splitNotePath(fromPath);
+  const to = splitNotePath(toPath);
+  if (!from.baseName || !to.baseName) return { found: false };
+  const fromParentId = await findFolderByPath(drive, rootId, from.folders);
+  if (!fromParentId) return { found: false };
+  const file = await findNoteFile(drive, fromParentId, from.baseName);
+  if (!file) return { found: false };
+  await assertOwnedByApp(userId, drive, file);
+
+  const toParentId = await ensureFolderPath(drive, rootId, to.folders);
+  const existing = await findNoteFile(drive, toParentId, to.baseName);
+  if (existing && existing.id !== file.id) return { found: true, conflict: true };
+
+  const extension = file.name.match(/\.(md|txt)$/i)?.[0] || "";
+  const params = {
+    fileId: file.id,
+    requestBody: { name: `${to.baseName}${extension}` },
+    fields: "id",
+  };
+  const currentParents = file.parents || [];
+  if (!currentParents.includes(toParentId)) {
+    params.addParents = toParentId;
+    params.removeParents = currentParents.join(",");
+  }
+  await drive.files.update(params);
+  return { found: true, id: file.id };
 }
 
 function splitPath(p) {
@@ -280,7 +317,7 @@ async function walkFullTree(drive, folderId, prefix = "") {
 export async function fetchDriveTree(userId) {
   const drive = await getDriveClient(userId);
   const rootId = await ensureAppFolder(userId);
-  return walkFullTree(drive, rootId);
+  return { rootId, ...(await walkFullTree(drive, rootId)) };
 }
 
 export async function readDriveNote(userId, fileId) {

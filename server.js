@@ -30,7 +30,10 @@ import {
   deleteDriveFolderByPath,
   deleteDriveFileByPath,
   fetchDriveTree,
+  renameDriveFileByPath,
 } from "./auth/drive.js";
+import { normalizePath } from "./lib/paths.js";
+import { applyDriveChanges } from "./lib/local-sync.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -156,102 +159,20 @@ async function saveDriveSnapshot(userId, tree) {
   await fs.mkdir(path.dirname(driveSnapshotPath(userId)), { recursive: true });
   await fs.writeFile(
     driveSnapshotPath(userId),
-    JSON.stringify({ folders, files }, null, 2),
+    JSON.stringify({ rootId: tree.rootId, folders, files }, null, 2),
     "utf-8"
   );
 }
 
-async function moveLocalFolder(userId, fromPath, toPath) {
-  const fromResolved = resolveFolderPath(userId, fromPath);
-  const toResolved = resolveFolderPath(userId, toPath);
-  if (!fromResolved || !toResolved) return false;
-  try {
-    await fs.access(fromResolved.dirPath);
-  } catch {
-    return false;
-  }
-  try {
-    await fs.mkdir(path.dirname(toResolved.dirPath), { recursive: true });
-    await fs.rename(fromResolved.dirPath, toResolved.dirPath);
-    return true;
-  } catch (err) {
-    console.warn("[reconcile] 로컬 폴더 이동 실패:", err.message);
-    return false;
-  }
-}
-
-async function moveLocalNote(userId, fromName, toName) {
-  const from = resolveNotePath(userId, fromName);
-  const to = resolveNotePath(userId, toName);
-  if (!from || !to) return false;
-  try {
-    await fs.access(from.filePath);
-  } catch {
-    return false;
-  }
-  try {
-    await fs.mkdir(path.dirname(to.filePath), { recursive: true });
-    await fs.rename(from.filePath, to.filePath);
-    return true;
-  } catch (err) {
-    console.warn("[reconcile] 로컬 노트 이동 실패:", err.message);
-    return false;
-  }
-}
-
 async function reconcileFromDrive(userId) {
-  const stats = { renamedFolders: 0, renamedFiles: 0, deletedFolders: 0, deletedFiles: 0 };
   const tree = await fetchDriveTree(userId);
   const prev = await loadDriveSnapshot(userId);
-
-  // 정렬: 깊은 폴더부터 처리하면 충돌 줄어듦
-  const folderEntries = Object.entries(prev.folders || {});
-  folderEntries.sort((a, b) => (b[1].path?.length || 0) - (a[1].path?.length || 0));
-
-  const currentFolderById = new Map(
-    (tree.folders || []).map((f) => [f.id, f.path])
-  );
-  const currentFileById = new Map(
-    (tree.files || []).map((f) => [f.id, f.path])
-  );
-
-  // 폴더: prev → current 이름/위치 변경 감지
-  for (const [id, prevInfo] of folderEntries) {
-    const currentPath = currentFolderById.get(id);
-    if (!currentPath) {
-      // Drive에서 삭제됨
-      const resolved = resolveFolderPath(userId, prevInfo.path);
-      if (resolved) {
-        try {
-          await fs.rm(resolved.dirPath, { recursive: true, force: false });
-          stats.deletedFolders++;
-        } catch (err) {
-          if (err.code !== "ENOENT") {
-            console.warn("[reconcile] 폴더 삭제 실패:", err.message);
-          }
-        }
-      }
-    } else if (currentPath !== prevInfo.path) {
-      // 이름/위치 변경
-      const ok = await moveLocalFolder(userId, prevInfo.path, currentPath);
-      if (ok) stats.renamedFolders++;
-    }
-  }
-
-  // 파일: prev → current 이름/위치 변경 감지
-  for (const [id, prevInfo] of Object.entries(prev.files || {})) {
-    const currentPath = currentFileById.get(id);
-    if (!currentPath) {
-      // Drive에서 삭제됨
-      await deleteLocalMirror(userId, prevInfo.path);
-      stats.deletedFiles++;
-    } else if (currentPath !== prevInfo.path) {
-      const ok = await moveLocalNote(userId, prevInfo.path, currentPath);
-      if (ok) stats.renamedFiles++;
-    }
-  }
-
-  // 새 스냅샷 저장
+  const stats = await applyDriveChanges({
+    prev,
+    tree,
+    resolveNote: (name) => resolveNotePath(userId, name),
+    resolveFolder: (folder) => resolveFolderPath(userId, folder),
+  });
   await saveDriveSnapshot(userId, tree);
   return { stats, tree };
 }
@@ -265,40 +186,8 @@ const requireAuth = (req, res, next) => {
   next();
 };
 
-const sanitizeSegment = (segment) =>
-  segment
-    .normalize("NFC")
-    .replace(/[<>:"|?*\u0000-\u001F]/g, "")
-    .trim();
-
-const normalizeNotePath = (input) => {
-  if (!input) return null;
-  const raw = input
-    .toString()
-    .normalize("NFC")
-    .trim()
-    .replace(/\\/g, "/");
-  if (!raw || raw.includes("..")) return null;
-  const parts = raw.split("/").map(sanitizeSegment).filter(Boolean);
-  if (parts.length === 0) return null;
-  return parts.join("/");
-};
-
-const normalizeFolderPath = (input) => {
-  if (!input) return null;
-  const raw = input
-    .toString()
-    .normalize("NFC")
-    .trim()
-    .replace(/\\/g, "/");
-  if (!raw || raw.includes("..")) return null;
-  const parts = raw.split("/").map(sanitizeSegment).filter(Boolean);
-  if (parts.length === 0) return null;
-  return parts.join("/");
-};
-
 const resolveNotePath = (userId, name) => {
-  const safe = normalizeNotePath(name);
+  const safe = normalizePath(name);
   if (!safe) return null;
   return {
     safe,
@@ -307,7 +196,7 @@ const resolveNotePath = (userId, name) => {
 };
 
 const resolveFolderPath = (userId, folder) => {
-  const safe = normalizeFolderPath(folder);
+  const safe = normalizePath(folder);
   if (!safe) return null;
   return {
     safe,
@@ -892,10 +781,20 @@ app.put("/api/notes/:name/rename", requireAuth, async (req, res) => {
   }
   try {
     await fs.rename(source.filePath, target.filePath);
-    res.json({ name: target.safe });
   } catch (error) {
-    res.status(500).json({ error: "파일을 이동하지 못했습니다." });
+    return res.status(500).json({ error: "파일을 이동하지 못했습니다." });
   }
+  let driveWarning;
+  try {
+    const result = await renameDriveFileByPath(req.userId, source.safe, target.safe);
+    if (result.conflict) {
+      driveWarning = "Drive에 같은 이름의 파일이 있어 Drive 이름은 바꾸지 않았습니다.";
+    }
+  } catch (err) {
+    console.warn("[drive-sync] 노트 이름 변경 실패:", err.message);
+    driveWarning = "로컬 이름은 바꿨지만 Drive에는 반영하지 못했습니다.";
+  }
+  res.json({ name: target.safe, driveWarning });
 });
 
 app.put("/api/folders/rename", requireAuth, async (req, res) => {

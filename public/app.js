@@ -1626,18 +1626,20 @@ const saveNote = async ({ silent } = {}) => {
 
   setSaveStatus("saving", "저장 중...");
 
+  const name = currentNote;
+  const content = editor.value;
   let response;
   if (currentNoteSource === "drive" && currentDriveFileId) {
     response = await fetch(`/api/drive/notes/${encodeURIComponent(currentDriveFileId)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: editor.value }),
+      body: JSON.stringify({ content }),
     });
   } else {
     response = await fetch("/api/notes", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: currentNote, content: editor.value }),
+      body: JSON.stringify({ name, content }),
     });
   }
 
@@ -1648,18 +1650,43 @@ const saveNote = async ({ silent } = {}) => {
     }
     return false;
   }
-  markSaved();
-  addVersion(currentNote, editor.value);
+  if (currentNote === name && editor.value === content) {
+    markSaved();
+  } else if (currentNote === name) {
+    setSaveStatus("dirty", "변경 있음");
+  }
+  addVersion(name, content);
+  return true;
+};
+
+// 다른 노트로 전환하거나 이름을 바꾸기 전에 미저장 내용을 저장한다.
+const flushPendingEdits = async () => {
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  const readOnly =
+    currentNoteSource === "drive" &&
+    currentDriveMimeType === "application/vnd.google-apps.document";
+  while (currentNote && isDirty && !readOnly) {
+    if (!(await saveNote({ silent: true }))) {
+      showToast("저장에 실패해 작업을 중단했습니다.", "error");
+      return false;
+    }
+  }
   return true;
 };
 
 const loadNote = async (name) => {
+  if (!(await flushPendingEdits())) return;
   const response = await fetch(`/api/notes/${encodeURIComponent(name)}`);
   if (!response.ok) {
     showToast("문서를 불러오지 못했습니다.", "error");
     return;
   }
   const data = await response.json();
+  // 불러오는 동안 입력한 내용도 저장한다.
+  if (isDirty) {
+    if (!(await flushPendingEdits())) return;
+    if (currentNoteSource === "local" && currentNote === normalizeName(data.name)) return;
+  }
   stopTts();
   currentNoteSource = "local";
   currentDriveFileId = null;
@@ -2119,6 +2146,7 @@ const createNote = async () => {
 };
 
 const renameNote = async (name, newName) => {
+  if (!(await flushPendingEdits())) return null;
   const response = await fetch(`/api/notes/${encodeURIComponent(name)}/rename`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -2130,6 +2158,7 @@ const renameNote = async (name, newName) => {
     return null;
   }
   const data = await response.json();
+  if (data.driveWarning) showToast(data.driveWarning, "warning", 5000);
   return data.name;
 };
 
@@ -2176,6 +2205,7 @@ const createFolder = async (folderPath) => {
 };
 
 const renameFolder = async (from, to) => {
+  if (!(await flushPendingEdits())) return null;
   const response = await fetch("/api/folders/rename", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -3396,6 +3426,7 @@ function renderDriveNoteList() {
 
 async function loadDriveNote(fileId) {
   try {
+    if (!(await flushPendingEdits())) return;
     const res = await fetch(`/api/drive/notes/${encodeURIComponent(fileId)}`);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -3403,6 +3434,10 @@ async function loadDriveNote(fileId) {
       return;
     }
     const data = await res.json();
+    if (isDirty) {
+      if (!(await flushPendingEdits())) return;
+      if (currentNoteSource === "drive" && currentDriveFileId === data.id) return;
+    }
     currentNoteSource = "drive";
     currentDriveFileId = data.id;
     currentDriveMimeType = data.mimeType || null;
